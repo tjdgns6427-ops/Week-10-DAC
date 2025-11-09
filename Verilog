@@ -1,0 +1,220 @@
+module dac_step_ctrl (
+    input        clk,
+    input        rst,
+    input        btn1,
+    input        btn3,
+    input        btn4,
+    input        btn6,
+    input        btn7,
+    input        btn9,
+    output reg [7:0] dac_data,
+    output reg       dac_wr_n,
+    output reg [1:0] state
+);
+    localparam S_IDLE    = 2'd0;
+    localparam S_WR_LOW  = 2'd1;
+    localparam S_WR_HIGH = 2'd2;
+
+    wire [5:0] btn_vec = {btn9, btn7, btn6, btn4, btn3, btn1};
+    reg  [5:0] btn_d1;
+    reg  [5:0] btn_d2;
+    wire [5:0] btn_pulse;
+
+    reg  signed [8:0] step;
+    integer tmp;
+
+    assign btn_pulse = btn_d1 & ~btn_d2;
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            btn_d1 <= 6'd0;
+            btn_d2 <= 6'd0;
+        end else begin
+            btn_d1 <= btn_vec;
+            btn_d2 <= btn_d1;
+        end
+    end
+
+    always @(*) begin
+        step = 9'sd0;
+        if      (btn_pulse[0]) step = -9'sd1;
+        else if (btn_pulse[1]) step =  9'sd1;
+        else if (btn_pulse[2]) step = -9'sd2;
+        else if (btn_pulse[3]) step =  9'sd2;
+        else if (btn_pulse[4]) step = -9'sd8;
+        else if (btn_pulse[5]) step =  9'sd8;
+    end
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            dac_data <= 8'd0;
+            dac_wr_n <= 1'b1;
+            state    <= S_IDLE;
+        end else begin
+            case (state)
+                S_IDLE: begin
+                    dac_wr_n <= 1'b1;
+                    if (step != 0) begin
+                        tmp = $signed({1'b0, dac_data}) + step;
+                        if (tmp < 0)
+                            tmp = 0;
+                        else if (tmp > 255)
+                            tmp = 255;
+                        dac_data <= tmp[7:0];
+                        state    <= S_WR_LOW;
+                    end
+                end
+                S_WR_LOW: begin
+                    dac_wr_n <= 1'b0;
+                    state    <= S_WR_HIGH;
+                end
+                S_WR_HIGH: begin
+                    dac_wr_n <= 1'b1;
+                    state    <= S_IDLE;
+                end
+                default: begin
+                    dac_wr_n <= 1'b1;
+                    state    <= S_IDLE;
+                end
+            endcase
+        end
+    end
+endmodule
+
+
+module dac_top (
+    input         clk,
+    input         rst,
+    input         btn1,
+    input         btn3,
+    input         btn4,
+    input         btn6,
+    input         btn7,
+    input         btn9,
+    output  [7:0] dac_data,
+    output        dac_wr_n,
+    output  [7:0] seg,
+    output  [7:0] an,
+    output        LCD_RS,
+    output        LCD_RW,
+    output        LCD_E,
+    output  [7:0] LCD_DATA
+);
+    wire [1:0] state;
+    reg  [3:0] hund;
+    reg  [3:0] ten;
+    reg  [3:0] one;
+
+    dac_step_ctrl u_core (
+        .clk(clk),
+        .rst(rst),
+        .btn1(btn1),
+        .btn3(btn3),
+        .btn4(btn4),
+        .btn6(btn6),
+        .btn7(btn7),
+        .btn9(btn9),
+        .dac_data(dac_data),
+        .dac_wr_n(dac_wr_n),
+        .state(state)
+    );
+
+    seg7_hex_2dig u_seg (
+        .clk(clk),
+        .rst(rst),
+        .value(dac_data),
+        .seg(seg),
+        .an(an)
+    );
+
+    always @(*) begin
+        integer v;
+        v    = dac_data;
+        hund = v / 100;
+        v    = v % 100;
+        ten  = v / 10;
+        one  = v % 10;
+    end
+
+    text_lcd_driver u_lcd (
+        .clk(clk),
+        .rst(rst),
+        .line1({
+            "D","A","C","=",
+            hund + 8'd48,
+            ten  + 8'd48,
+            one  + 8'd48,
+            " "," "," "," "," "," "," "," "
+        }),
+        .line2({
+            " "," "," "," "," "," "," "," ",
+            " "," "," "," "," "," "," "," "
+        }),
+        .LCD_RS(LCD_RS),
+        .LCD_RW(LCD_RW),
+        .LCD_E(LCD_E),
+        .LCD_DATA(LCD_DATA)
+    );
+endmodule
+
+
+module seg7_hex_2dig (
+    input        clk,
+    input        rst,
+    input  [7:0] value,
+    output reg [7:0] seg,
+    output reg [7:0] an
+);
+    reg [3:0] d0;
+    reg [3:0] d1;
+    reg       sel;
+
+    always @(*) begin
+        d0 = value[3:0];
+        d1 = value[7:4];
+    end
+
+    always @(posedge clk or posedge rst) begin
+        if (rst)
+            sel <= 1'b0;
+        else
+            sel <= ~sel;
+    end
+
+    always @(*) begin
+        an  = 8'hFF;
+        seg = 8'hFF;
+        if (!sel) begin
+            an  = 8'b1111_1110;
+            seg = hex_to_seg(d0);
+        end else begin
+            an  = 8'b1111_1101;
+            seg = hex_to_seg(d1);
+        end
+    end
+
+    function [7:0] hex_to_seg;
+        input [3:0] x;
+        begin
+            case (x)
+                4'h0: hex_to_seg = 8'b1100_0000;
+                4'h1: hex_to_seg = 8'b1111_1001;
+                4'h2: hex_to_seg = 8'b1010_0100;
+                4'h3: hex_to_seg = 8'b1011_0000;
+                4'h4: hex_to_seg = 8'b1001_1001;
+                4'h5: hex_to_seg = 8'b1001_0010;
+                4'h6: hex_to_seg = 8'b1000_0010;
+                4'h7: hex_to_seg = 8'b1111_1000;
+                4'h8: hex_to_seg = 8'b1000_0000;
+                4'h9: hex_to_seg = 8'b1001_0000;
+                4'hA: hex_to_seg = 8'b1000_1000;
+                4'hB: hex_to_seg = 8'b1000_0011;
+                4'hC: hex_to_seg = 8'b1100_0110;
+                4'hD: hex_to_seg = 8'b1010_0001;
+                4'hE: hex_to_seg = 8'b1000_0110;
+                4'hF: hex_to_seg = 8'b1000_1110;
+                default: hex_to_seg = 8'b1111_1111;
+            endcase
+        end
+    endfunction
+endmodule
